@@ -110,6 +110,16 @@ class ContainerGatewayApiTest < Test::Unit::TestCase
                  last_response.headers['link'])
   end
 
+  def test_list_tags_without_next_page_sends_no_link_header
+    ::Proxy::ContainerGateway::Api.any_instance.expects(:handle_repo_auth).returns({})
+    stub_request(:get, "#{::Proxy::ContainerGateway::Plugin.settings.pulp_endpoint}" \
+                       "/pulpcore_registry/v2/library/test_repo/tags/list").
+      to_return(:status => 200, :body => "{\"repository\":\"library/test_repo\", \"tags\":[\"latest\"]}")
+    get '/v2/library/test_repo/tags/list'
+    assert last_response.ok?, "Last response was not ok: #{last_response.body}"
+    assert_false last_response.headers.key?('link')
+  end
+
   def test_redirects_manifest_request
     ::Proxy::ContainerGateway::Api.any_instance.expects(:handle_repo_auth).returns({})
     redirect_headers = {
