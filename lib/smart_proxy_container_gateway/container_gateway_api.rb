@@ -31,13 +31,7 @@ module Proxy
           status pulp_response.code.to_i
           body pulp_response.body
         elsif valid_uuid
-          host = database.connection[:hosts][{ uuid: client_cert.uuid }]
-          if host.nil?
-            repo_response = ForemanApi.new.fetch_host_repositories(client_cert.uuid, request.params)
-            halt repo_response.code.to_i, repo_response.body unless repo_response.code.to_i == 200
-            container_gateway_main.update_host_repositories(client_cert.uuid,
-                                                            JSON.parse(repo_response.body)['repositories'])
-          end
+          ensure_host_repositories(client_cert.uuid)
           catalog = container_gateway_main.host_catalog(client_cert.uuid).select_map(::Sequel[:repositories][:name])
           pulp_index = JSON.parse(pulp_response.body)
           halt 400, "Error: 'Results' key is missing in pulp_index" unless pulp_index.key?("Results")
@@ -159,12 +153,7 @@ module Proxy
         client_cert = ::Cert::RhsmClient.new(cert_from_request) if valid_cert?
         catalog = []
         if client_cert&.uuid&.present?
-          host = database.connection[:hosts][{ uuid: client_cert.uuid }]
-          if host.nil?
-            repo_response = ForemanApi.new.fetch_host_repositories(client_cert.uuid, request.params)
-            container_gateway_main.update_host_repositories(client_cert.uuid,
-                                                            JSON.parse(repo_response.body)['repositories'])
-          end
+          ensure_host_repositories(client_cert.uuid)
           catalog = container_gateway_main.host_catalog(client_cert.uuid).select_map(::Sequel[:repositories][:name])
         elsif auth_header.present?
           if auth_header.unauthenticated_token? || auth_header.unauthorized_token?
@@ -388,16 +377,26 @@ module Proxy
         client_cert = ::Cert::RhsmClient.new(cert_from_request) if valid_cert?
         valid_uuid = client_cert&.uuid&.present?
         if valid_uuid
-          host = database.connection[:hosts][{ uuid: client_cert.uuid }]
-          if host.nil?
-            repo_response = ForemanApi.new.fetch_host_repositories(client_cert.uuid, request.params)
-            container_gateway_main.update_host_repositories(client_cert.uuid,
-                                                            JSON.parse(repo_response.body)['repositories'])
-          end
+          ensure_host_repositories(client_cert.uuid)
           halt 401, "unauthorized" unless container_gateway_main.cert_authorized_for_repo?(repository, client_cert.uuid)
           return true
         end
         false
+      end
+
+      # Loads the host's repositories from Katello when the host is unknown or has none cached.
+      # Katello errors only abort the request if there is no cached host to fall back to.
+      def ensure_host_repositories(uuid)
+        host = database.connection[:hosts][{ uuid: uuid }]
+        return if host && database.connection[:hosts_repositories].where(host_id: host[:id]).count.positive?
+
+        repo_response = ForemanApi.new.fetch_host_repositories(uuid, request.params)
+        if repo_response.code.to_i != 200
+          return if host
+
+          halt repo_response.code.to_i, repo_response.body
+        end
+        container_gateway_main.update_host_repositories(uuid, JSON.parse(repo_response.body)['repositories'])
       end
 
       def redirect_authorization_headers

@@ -55,6 +55,20 @@ class ContainerGatewayBackendTest < Test::Unit::TestCase
     assert_equal false, repo_list.last[:auth_required]
   end
 
+  def test_update_repository_list_keeps_mappings_of_remaining_repositories
+    db = @database.connection
+    @container_gateway_main.update_repository_list([{ 'repository' => 'test_repo1', 'auth_required' => true }])
+    repo_id = db[:repositories].first(name: 'test_repo1')[:id]
+    db[:repositories_users].insert(repository_id: repo_id, user_id: db[:users].insert(name: 'foreman'))
+    db[:hosts_repositories].insert(repository_id: repo_id, host_id: db[:hosts].insert(uuid: 'host-uuid-1'))
+
+    @container_gateway_main.update_repository_list([{ 'repository' => 'test_repo1', 'auth_required' => false }])
+
+    assert_equal [[repo_id, false]], db[:repositories].select_map(%i[id auth_required])
+    assert_equal 1, db[:repositories_users].count
+    assert_equal 1, db[:hosts_repositories].count
+  end
+
   def test_v1_search_with_user
     @container_gateway_main.update_repository_list([{ 'repository' => 'test_repo1', 'auth_required' => true },
                                                     { 'repository' => 'test_repo2', 'auth_required' => false },

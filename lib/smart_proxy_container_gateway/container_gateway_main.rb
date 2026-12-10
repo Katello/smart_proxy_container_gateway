@@ -123,17 +123,27 @@ module Proxy
         database.connection[:repositories].where(auth_required: false).order(:name)
       end
 
-      # Replaces the entire list of repositories
+      # Replaces the entire list of repositories.
+      # Repositories that are still listed are kept (not deleted and recreated), because
+      # repositories_users and hosts_repositories cascade on deleting repositories and
+      # their mappings would be lost.
       def update_repository_list(repo_list)
-        # repositories_users cascades on deleting repositories (or users)
+        desired = repo_list.to_h { |repo| [repo['repository'], repo['auth_required'].to_s.downcase == "true"] }
+
         database.connection.transaction(isolation: :serializable, retry_on: [Sequel::SerializationFailure]) do
           repository = database.connection[:repositories]
-          repository.delete
+          repository.exclude(name: desired.keys).delete
 
-          repository.import(
-            %i[name auth_required],
-            repo_list.map { |repo| [repo['repository'], repo['auth_required'].to_s.downcase == "true"] }
-          )
+          # Update auth_required in place for repositories whose flag changed, so their ids
+          # (and therefore their user and host mappings) stay the same.
+          existing = repository.select_hash(:name, :auth_required)
+          [true, false].each do |auth_required|
+            changed = desired.select { |name, value| value == auth_required && existing[name] == !auth_required }
+            repository.where(name: changed.keys).update(auth_required: auth_required) unless changed.empty?
+          end
+
+          new_repos = desired.reject { |name, _| existing.key?(name) }
+          repository.import(%i[name auth_required], new_repos.to_a) unless new_repos.empty?
         end
       end
 
@@ -234,13 +244,15 @@ module Proxy
       def update_host_repositories(uuid, repositories)
         return if uuid.nil? || uuid.to_s.strip.empty?
 
-        host = find_or_create_host(uuid)
-        return unless host
-
         hosts_repositories = database.connection[:hosts_repositories]
+        # Creating the host and its mappings in one transaction keeps concurrent
+        # requests from seeing a host that has no repositories yet.
         database.connection.transaction(isolation: :serializable,
                                         retry_on: [Sequel::SerializationFailure],
                                         num_retries: 10) do
+          host = find_or_create_host(uuid)
+          return unless host
+
           hosts_repositories.where(host_id: host[:id]).delete
           return if repositories.nil? || repositories.empty?
 

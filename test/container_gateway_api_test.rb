@@ -433,6 +433,35 @@ class ContainerGatewayApiTest < Test::Unit::TestCase
     assert_includes last_response.body, 'Repository name unknown'
   end
 
+  def get_tags_with_client_cert(uuid)
+    ::Cert::RhsmClient.any_instance.stubs(:uuid).returns(uuid)
+    env 'SSL_CLIENT_CERT', File.read("#{__dir__}/fixtures/mock_pulp_client.crt")
+    get '/v2/library/test_repo/tags/list'
+  end
+
+  def test_client_cert_auth_reloads_host_without_repositories
+    @database.connection[:repositories].insert(name: 'library/test_repo', auth_required: true)
+    @database.connection[:hosts].insert(uuid: 'valid-uuid')
+    ::Proxy::ContainerGateway::ForemanApi.any_instance.expects(:fetch_host_repositories).
+      returns(stub(code: '200', body: { repositories: ['library/test_repo'] }.to_json))
+    stub_request(:get, "#{::Proxy::ContainerGateway::Plugin.settings.pulp_endpoint}" \
+                       "/pulpcore_registry/v2/library/test_repo/tags/list").to_return(:body => '{}')
+
+    get_tags_with_client_cert('valid-uuid')
+
+    assert last_response.ok?, "Last response was not ok: #{last_response.body}"
+  end
+
+  def test_client_cert_auth_does_not_store_unknown_host_on_katello_error
+    ::Proxy::ContainerGateway::ForemanApi.any_instance.expects(:fetch_host_repositories).
+      returns(stub(code: '500', body: 'katello error'))
+
+    get_tags_with_client_cert('valid-uuid')
+
+    assert_equal 500, last_response.status
+    assert_equal 0, @database.connection[:hosts].count
+  end
+
   def test_flatpak_static_index_success
     static_index_response = {
       "Results" => [
