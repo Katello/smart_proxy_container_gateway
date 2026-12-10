@@ -124,11 +124,8 @@ module Proxy
         pulp_response = container_gateway_main.tags(repository, translated_headers_for_proxy, params)
         # "link"=>["<http://pulpcore-api/v2/container-image-name/tags/list?n=100&last=last-tag-name>; rel=\"next\""],
         # https://docs.docker.com/registry/spec/api/#pagination-1
-        if pulp_response['link'].nil?
-          headers['link'] = ""
-        else
-          headers['link'] = pulp_response['link']
-        end
+        # Only send the header when there is a next page. Some clients (e.g. Pulp) treat an empty Link as present.
+        headers['link'] = pulp_response['link'] unless pulp_response['link'].nil?
         status pulp_response.code.to_i
         body pulp_response.body
       end
