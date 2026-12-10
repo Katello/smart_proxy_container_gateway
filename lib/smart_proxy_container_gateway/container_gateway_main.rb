@@ -234,13 +234,15 @@ module Proxy
       def update_host_repositories(uuid, repositories)
         return if uuid.nil? || uuid.to_s.strip.empty?
 
-        host = find_or_create_host(uuid)
-        return unless host
-
         hosts_repositories = database.connection[:hosts_repositories]
+        # Creating the host and its mappings in one transaction keeps concurrent
+        # requests from seeing a host that has no repositories yet.
         database.connection.transaction(isolation: :serializable,
                                         retry_on: [Sequel::SerializationFailure],
                                         num_retries: 10) do
+          host = find_or_create_host(uuid)
+          return unless host
+
           hosts_repositories.where(host_id: host[:id]).delete
           return if repositories.nil? || repositories.empty?
 
